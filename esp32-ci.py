@@ -558,11 +558,16 @@ class Task:
         """)
 
     def _mail_body_html_details_title(self):
+        took = self.took()
+
+        if len(took) > 0:
+            took = f'<span>{took}</span>&nbsp;&nbsp;'
+
         return dedent(f"""\
             <span class="task-title">
                 <b>{self.name + ((": " + self.group_name) if len(self.group_name) > 0 else "")}</b>&nbsp;&nbsp;
                 {self._state_html("")}&nbsp;&nbsp;
-                <span>{self.took()}</span>&nbsp;&nbsp;
+                {took}
                 Task <a href="http://{self.m.get_fqdn()}/#task-{self.task_number}">#{self.task_number}</a>&nbsp;&nbsp;
                 {self._build_number_html()}
             </span>
