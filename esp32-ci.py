@@ -523,8 +523,9 @@ class Task:
 
     def fill_cache(self):
         self.mail_subject(fill_cache=True)
-        self.mail_body(fill_cache=True)
-        self.mail_body_simplified(fill_cache=True)
+        self.mail_body('mail', fill_cache=True)
+        self.mail_body('summary', fill_cache=True)
+        self.mail_body('details', fill_cache=True)
 
     def mail_subject(self, fill_cache=False):
         return self.__cached('subject', self._mail_subject, fill_cache)
@@ -535,34 +536,87 @@ class Task:
 
         return self.name
 
-    def mail_body(self, fill_cache=False) -> (str, (str, str), str):
-        return self.__cached('body', lambda: self._mail_body(False), fill_cache)
+    def mail_body(self, mode: str, fill_cache=False) -> (str, (str, str), str):
+        return self.__cached('body_' + mode, lambda: self._mail_body(mode), fill_cache)
 
-    def mail_body_simplified(self, fill_cache=False) -> (str, (str, str), str):
-        return self.__cached('body_simplified', lambda: self._mail_body(True), fill_cache)
+    def _build_number_html(self):
+        if self.build_number != None:
+            return f'Build <a href="http://{self.m.get_fqdn()}/#build-{self.build_number}">#{self.build_number}</a>'
 
-    def _mail_body_html_title(self):
-        return f'<span class="task-title"><b style="width: 200px">{self.name + (":" if len(self.group_name) > 0 else "")}</b> <b style="width: 250px">{self.group_name}</b> {self.state_html()} <span style="width: 250px">{self.took()}</span> Task <a href="http://{self.m.get_fqdn()}#task-{self.task_number}">#{self.task_number}</a> Build <a href="http://{self.m.get_fqdn()}#build-{self.build_number}">#{self.build_number}</a></span>'
+        return 'Build #?'
 
-    def _mail_body_html_details(self, content, details_open: bool = False):
+    def _mail_body_html_summary_title(self):
         return dedent(f"""\
-            <div class="task-state-{self.state}">
-                <details class="task-details"{" open" if details_open else ""}>
-                    <summary>{self._mail_body_html_title()}</summary>
+            <span class="task-title">
+                <b style="width: 200px">{self.name + (":" if len(self.group_name) > 0 else "")}</b>
+                <b style="width: 250px">{self.group_name}</b>
+                {self._state_html("width: 100px;")}
+                <span style="width: 250px">{self.took()}</span>
+                Task <a href="http://{self.m.get_fqdn()}/task-{self.task_number}">#{self.task_number}</a>&nbsp;&nbsp;
+                {self._build_number_html()}
+            </span>
+        """)
+
+    def _mail_body_html_details_title(self):
+        return dedent(f"""\
+            <span class="task-title">
+                <b>{self.name + ((": " + self.group_name) if len(self.group_name) > 0 else "")}</b>&nbsp;&nbsp;
+                {self._state_html("")}&nbsp;&nbsp;
+                <span>{self.took()}</span>&nbsp;&nbsp;
+                Task <a href="http://{self.m.get_fqdn()}/#task-{self.task_number}">#{self.task_number}</a>&nbsp;&nbsp;
+                {self._build_number_html()}
+            </span>
+        """)
+
+    def _mail_body_html_summary(self, content: str = '', details_open: bool = False):
+        if len(content) == 0:
+            return dedent(f"""\
+                <div class="task task-state-{self.state}" id="task-{self.task_number}">
+                    <div class="task-summary">{self._mail_body_html_summary_title()}</div>
+                </div>
+            """)
+
+        return dedent(f"""\
+            <div class="task task-state-{self.state}" id="task-{self.task_number}">
+                <details class="task-summary"{" open" if details_open else ""}>
+                    <summary>{self._mail_body_html_summary_title()}</summary>
                     <span id="task-{self.task_number}"></span>
-                    <div class="task-details-content">{content}</div>
+                    <div class="task-summary-content">{content}</div>
                 </details>
             </div>
         """)
 
+    def _mail_body_html_details(self, content: str = ''):
+        return dedent(f"""\
+            <div class="task task-state-{self.state}">
+                <div class="task-details">{self._mail_body_html_details_title()}</div>
+                <div class="task-details-content">{content}</div>
+            </div>
+        """)
+
+    def _mail_body_html(self, mode: str, content: str = '', details_open: bool = False):
+        match mode:
+            case 'mail':
+                html = self._mail_body_html_summary('')
+            case 'summary':
+                html = self._mail_body_html_summary(content, details_open=details_open)
+            case 'details':
+                html = self._mail_body_html_details(content)
+            case _:
+                print('_mail_body_html', mode)
+
+        return html
+
     # Return plain text and HTML version
-    def _mail_body(self, simplified: bool) -> (str, (str, str), str):
+    def _mail_body(self, mode: str) -> (str, (str, str), str):
         plain = f"{self.name + ((" for " + self.group_name) if len(self.group_name) > 0 else "")} {self.state} {self.took()} Task #{self.task_number} Build #{self.build_number}"
 
-        if not simplified and self._log.tell() != 0:
-            html = self._mail_body_html_details(f'<pre class="task-log">{self._log.getvalue().rstrip()}</pre>')
+        if self._log.tell() == 0 or (mode in ['mail', 'summary'] and self.state in ['enqueued', 'running', 'finished']):
+            content = ''
         else:
-            html = f'<div class="task-state-{self.state}" id="task-{self.task_number}">{self._mail_body_html_title()}</div>'
+            content = f'<pre class="task-log">{self._log.getvalue().rstrip()}</pre>'
+
+        html = self._mail_body_html(mode, content)
 
         return plain, ('', ''), html
 
@@ -580,16 +634,16 @@ class Task:
         align = max(len(x) for x in typing.get_args(self.State))
         return f"{self.state:>{align}} {self.task_number} {type(self).__name__}"
 
-    def state_html(self):
+    def _state_html(self, style: str):
         match self.state:
             case 'enqueued' | 'running' | 'skipped':
-                return f'<span style="width: 100px; color:dimgray">{self.state}</span>'
+                return f'<span style="{style}color:dimgray">{self.state}</span>'
             case 'finished':
-                return f'<span style="width: 100px; color:green">{self.state}</span>'
+                return f'<span style="{style}color:green">{self.state}</span>'
             case 'timed_out' | 'failed':
-                return f'<span style="width: 100px; color:red">{self.state.replace("_", " ")}</span>'
+                return f'<span style="{style}color:red">{self.state.replace("_", " ")}</span>'
             case 'aborted':
-                return f'<span style="width: 100px; color:darkorange">{self.state}</span>'
+                return f'<span style="{style}color:darkorange">{self.state}</span>'
 
 
 @dataclass(eq=False)
@@ -696,26 +750,26 @@ class RunProcess(Task):
             if output is not None:
                 self.stderr += output
 
-    def _mail_body(self, simplified: bool):
-        if simplified:
-            return super()._mail_body(True)
+    def _mail_body(self, mode: str):
+        if mode in ['mail', 'summary'] and self.state in ['enqueued', 'running', 'finished']:
+            return super()._mail_body(mode)
 
-        plain = super()._mail_body(False)[0]
+        plain = super()._mail_body(mode)[0]
 
         if self.state == 'enqueued':
-            details = f'Will run command: {self.cmd if isinstance(self.cmd, str) else ' '.join(self.cmd)}'
+            content = f'Will run command: {self.cmd if isinstance(self.cmd, str) else ' '.join(self.cmd)}'
         else:
             log = self._log.getvalue().rstrip()
 
             if len(log) == 0:
-                details = f'No output from command: {self.cmd if isinstance(self.cmd, str) else ' '.join(self.cmd)}'
+                content = f'No output from command: {self.cmd if isinstance(self.cmd, str) else ' '.join(self.cmd)}'
             else:
-                details = f"""\
+                content = f"""\
                     <div class="body_foreground body_background" style="font-size: normal; padding: 10px;">
                         <pre class="ansi2html-content">{Ansi2HTMLConverter().convert(log, full=False)}</pre>
                     </div>"""
 
-        html = self._mail_body_html_details(details)
+        html = self._mail_body_html(mode, content)
 
         return plain, ('run_process', Ansi2HTMLConverter().produce_headers()), html
 
@@ -975,11 +1029,12 @@ class RunTests(RunOnTestbox):
         if plain_matrix.result_stats.get(CaseResult.FAILED, 0) != 0:
             return 'failed'
 
-    def _mail_body(self, simplified: bool):
+    def _mail_body(self, mode: bool):
         tests_executed = self.state == 'finished' or self.state == 'failed' and self.html_details is not None
+        tests_failed = self.state == 'failed' and self.html_details is not None
 
-        if simplified or not tests_executed:
-            return super()._mail_body(simplified)
+        if mode == 'mail' or (mode == 'summary' and not tests_failed) or not tests_executed:
+            return super()._mail_body(mode)
 
         style_start = self.html_summary.index('<style type="text/css">')
         style_end = self.html_summary.index('</style>') + len('</style>')
@@ -999,30 +1054,35 @@ class RunTests(RunOnTestbox):
         for result in ['passed', 'failed', 'skipped']:
             table = table.replace(
                 f'<th class="{result}">{result.title()}</th>',
-                dedent(f'''\
-                <td>
-                    <input
-                        type="checkbox"
-                        {'checked=""' if result != 'passed' else ''}
-                        onchange="document.querySelectorAll(\'tr:has(td.mx-res-{result})\').forEach(x => x.hidden = !event.target.checked)"
-                    >
-                </td>
-                <th class="{result}">{result.title()}</th>''')
+                dedent(f"""\
+                    <td>
+                        <input
+                            type="checkbox"
+                            {'checked=""' if result != 'passed' else ''}
+                            onchange="document.querySelectorAll(\'tr:has(td.mx-res-{result})\').forEach(x => x.hidden = !event.target.checked)"
+                        >
+                    </td>
+                    <th class="{result}">{result.title()}</th>
+                """)
             )
         style += "<script>window.addEventListener(\"load\", (event) => document.querySelectorAll('tr:has(td.mx-res-passed)').forEach(x => x.hidden = true));</script>"
 
-        details_start = self.html_details.index('</h1>') + len('</h1>')
-        details_end = self.html_details.index('<p class="footer">')
-        details = self.html_details[details_start:details_end]
+        if mode == 'summary':
+            details = ''
+        else:
+            details_start = self.html_details.index('</h1>') + len('</h1>')
+            details_end = self.html_details.index('<p class="footer">')
+            details = self.html_details[details_start:details_end]
 
-        table = f'<div class="junit"><div class="junit-table">{table}</div><details><summary style="margin-left: 1em;"><b>Test results</b></summary>{details}</details></div>'
+        content = f'<div class="junit">{table}{details}</div>'
+        content = re.sub(r'(href=")([^"]*)(")', lambda match: f"{match.group(1)}http://{self.m.get_fqdn()}/task-{self.task_number}#{"".join(match.group(2).rsplit('#')[-1])}{match.group(3)}", content)
 
-        table = re.sub(r'(href=")([^"]*)(")', lambda match: f"{match.group(1)}#{"".join(match.group(2).rsplit('#')[-1])}{match.group(3)}", table)
-
-        plain, _, _ = super()._mail_body(False)
+        plain, _, _ = super()._mail_body(mode)
         plain += "\n" + indent(self.plain_summary, "    ")
 
-        return plain, ('run_tests', style), super()._mail_body_html_details(table)
+        html = self._mail_body_html(mode, content)
+
+        return plain, ('run_tests', style), html
 
     def mail_add_attachments(self, d: Path):
         super().mail_add_attachments(d)
@@ -1180,18 +1240,18 @@ class PullRepos(Task):
 
         return envs
 
-    def _mail_body(self, simplified: bool):
-        if simplified or self.state != 'finished':
-            return super()._mail_body(simplified)
+    def _mail_body(self, mode: str):
+        if mode == 'mail' or self.state != 'finished':
+            return super()._mail_body(mode)
 
-        commits_plain, commits_html = self.format_commits(self.get_commits())
+        commits_plain, commits_html = self.format_commits(self.get_commits(), details_open=mode == 'details')
 
-        plain = super()._mail_body(False)[0]
+        plain = super()._mail_body(mode)[0]
         plain += f"\n{indent(commits_plain, "    ")}"
 
-        html = self._mail_body_html_details(f'<div style="margin-left: 1em;" class="commits">{commits_html}</div>', details_open=True)
+        html = self._mail_body_html(mode, f'<div class="commits">{commits_html}</div>', details_open=True)
 
-        return plain, ("pull_repos", "<style>.commits div:nth-child(odd) {background: #eeeeee;}</style>"), html
+        return plain, ('', ''), html
 
     def mail_recipients(self):
         result = set()
@@ -1228,7 +1288,7 @@ class PullRepos(Task):
 
         return result
 
-    def format_commits(self, commits: dict[str, list[git.Commit]]):
+    def format_commits(self, commits: dict[str, list[git.Commit]], details_open: bool):
         def actor_to_str(actor: git.Actor):
             return f"{c.author.email:>24}"
 
@@ -1269,14 +1329,15 @@ class PullRepos(Task):
 
                 if len(message) > 0:
                     html = dedent(f"""\
-                        <div><details>
+                        <div><details{" open" if details_open else ""}>
                             <summary>
                                 {html_summary}
                             </summary>
-                            <pre style="padding: 0.5em 0 0.5em 18px; margin: 0;">{message.rstrip()}</pre>
-                        </details></div>""")
+                            <pre style="padding: 0.5em 0 0.5em 17.5px; margin: 0;">{message.rstrip()}</pre>
+                        </details></div>
+                    """)
                 else:
-                    html = f'<div style="padding-left: 18px;">{html_summary}</div>'
+                    html = f'<div style="padding-left: 17.5px;">{html_summary}</div>'
 
                 changes_plain.append(plain)
                 changes_html.append(html)
@@ -1290,7 +1351,7 @@ class PullRepos(Task):
         return self.build_number
 
 
-def format_html(tasks: list[Task], simplified: bool = False, separate_builds: bool = False) -> (str, str, str):
+def format_html(tasks: list[Task], mode: str, separate_builds: bool = False) -> (str, str, str):
     styles = {
         "base": dedent("""\
             <style>
@@ -1303,30 +1364,41 @@ def format_html(tasks: list[Task], simplified: bool = False, separate_builds: bo
                 pre.task-log {
                     margin: 0;
                 }
-                details.task-details {
-                    display: block;
+                .task-summary .task-title > b {
+                    display: inline-block;
+                }
+                .task-summary .task-title > span {
+                    display: inline-block;
+                }
+                .task-summary-content {
                     width: fit-content;
+                    margin: 0.5em 0 1em 17.5px;
                 }
-                .task-title > b {
-                    display: inline-block;
-                }
-                .task-title > span {
-                    display: inline-block;
-                }
-                .task-details-content {
-                    margin: 0.5em 0 1em 0;
-                }
-                div:last-child > details.task-details .task-details-content {
+                .task:last-child .task-summary-content {
                     margin-bottom: 0;
                 }
-                .junit-table {
-                    width: 1020px;
+                .task-details-content {
+                    width: fit-content;
+                    margin: 0.5em 0 0 0;
                 }
-                .junit > details {
-                    margin-top: 0.5em;
+                .junit .mx-table {
+                    margin-left: 0 !important;
+                }
+                .task-summary-content .junit {
+                    width: 1009.5px;
+                }
+                .junit .stats-table td {
+                    min-width: unset !important;
+                }
+                .junit .testsuite {
+                    padding-bottom: 0 !important;
+                    margin-left: 0 !important;
                 }
                 .commits {
                     width: fit-content;
+                }
+                .commits div:nth-child(odd) {
+                    background: #eeeeee;
                 }
                 hr.build-separator {
                     border: none;
@@ -1334,9 +1406,9 @@ def format_html(tasks: list[Task], simplified: bool = False, separate_builds: bo
                     color: #333333;
                     overflow: visible;
                     text-align: left;
-                    height: 5px;
-                    padding: 0 10;
-                    margin: 1em 0;
+                    height: 1px;
+                    padding: 0 13.5px;
+                    margin: 1em 0 1em 0;
                     width: 1000px;
                 }
                 hr.build-separator::after {
@@ -1346,8 +1418,19 @@ def format_html(tasks: list[Task], simplified: bool = False, separate_builds: bo
                     position: relative;
                     top: -0.6em;
                 }
+                hr.build-separator:first-child {
+                    margin-top: 0.5em;
+                }
             </style>""")
     }
+
+    if mode != 'mail':
+        styles['summary'] = dedent("""\
+            <style>
+                div.task-summary {
+                    margin-left: 17.5px;
+                }
+            </style>""")
 
     plain = ""
     html = ""
@@ -1358,10 +1441,7 @@ def format_html(tasks: list[Task], simplified: bool = False, separate_builds: bo
         tasks = sorted(tasks, key=lambda t: t.build_number if t.build_number != None else 2**32, reverse=True)
 
     for t in tasks:
-        if simplified:
-            p, s, h = t.mail_body_simplified()
-        else:
-            p, s, h = t.mail_body()
+        p, s, h = t.mail_body(mode)
 
         styles[s[0]] = s[1]
         plain += "\n" + p
@@ -1425,9 +1505,10 @@ class SendEmail(Task):
 
         msg = EmailMessage()
 
-        plain, styles, html = format_html(reversed(tasks), simplified=True)
+        plain, styles, html = format_html(reversed(tasks), 'mail')
 
         html = dedent(f"""\
+            <!DOCTYPE html>
             <html>
             <head>
             <meta charset="UTF-8">
@@ -1635,12 +1716,12 @@ class Main:
                             </form>""")
 
                         html += '<div><h3 style="display: inline-block">Enqueued Tasks</h3></div>'
-                        _, s, h = format_html(reversed(self._task_queue))
+                        _, s, h = format_html(reversed(self._task_queue), 'summary')
                         styles.update(s)
                         html += f'<div>{h}</div>'
 
                         html += '<div><h3 style="display: inline-block">Running Tasks</h3> <form style="display: inline-block;" method="POST" action="abort/*"><button>Abort all</button></form></div>'
-                        _, s, h = format_html(reversed(self.running_tasks))
+                        _, s, h = format_html(reversed(self.running_tasks), 'summary')
                         styles.update(s)
                         html += f'<div>{h}</div>'
 
@@ -1651,11 +1732,54 @@ class Main:
                                        onchange="document.querySelectorAll('.task-state-finished').forEach(x => x.style.display = (event.target.checked ? 'none' : null))">
                                 <label for="hide_completed">Hide finished</label></div>
                             """)
-                        _, s, h = format_html(reversed(self.completed_tasks), separate_builds=True)
+                        _, s, h = format_html(reversed(self.completed_tasks), 'summary', separate_builds=True)
                         styles.update(s)
                         html += f'<div>{h}</div>'
 
                         html = dedent(f"""\
+                            <!DOCTYPE html>
+                            <html>
+                            <head>
+                            <meta charset="UTF-8">
+                            {"\n".join(styles.values())}
+                            </head>
+                            <body>
+                            {html}
+                            </body>
+                            </html>
+                            """)
+
+                        q_out.put(html)
+
+                    case ['task_html', task_number, q_out]:
+                        print('task_html', task_number)
+
+                        styles = {}
+                        task = None
+
+                        for t in self._task_queue:
+                            if t.task_number == task_number:
+                                task = t
+                                break
+                        else:
+                            for t in self.running_tasks:
+                                if t.task_number == task_number:
+                                    task = t
+                                    break
+                            else:
+                                for t in self.completed_tasks:
+                                    if t.task_number == task_number:
+                                        task = t
+                                        break
+
+                        if task == None:
+                            html = f'Task #{task_number} is unknown'
+                        else:
+                            _, s, html = format_html([task], 'details')
+                            styles.update(s)
+
+                        html = dedent(f"""\
+                            <!DOCTYPE html>
                             <html>
                             <head>
                             <meta charset="UTF-8">
@@ -1731,6 +1855,13 @@ Compress(app)
 def index():
     from_main = Queue()
     to_main.put(['html', from_main])
+    return Response(from_main.get(), 200, mimetype="text/html")
+
+
+@app.route("/task-<int:task_number>")
+def task(task_number: int):
+    from_main = Queue()
+    to_main.put(['task_html', task_number, from_main])
     return Response(from_main.get(), 200, mimetype="text/html")
 
 
