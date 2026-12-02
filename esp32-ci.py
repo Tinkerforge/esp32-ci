@@ -950,18 +950,17 @@ class UploadFirmware(RunOnTestbox):
     _: KW_ONLY
 
     file: Path
-    timeout: float = 10
+    elf: Path
+    timeout: float = 30
     name: str = "Upload firmware"
     working_dir: Path = Path(".")
     cmd: list[str] = field(init=False)
 
     def __post_init__(self):
         super().__post_init__()
-        self.cmd = [
-            "scp",
-            str(self.file.resolve(strict=True)),
-            f"{self.testbox.pi_user}@{self.testbox.pi_host}:/tmp/firmware.bin"
-        ]
+        target = f"{self.testbox.pi_user}@{self.testbox.pi_host}"
+        self.cmd = f'scp {self.file.resolve(strict=True)} {target}:/tmp/firmware.bin && scp {self.elf.resolve(strict=True)} {target}:/tmp/firmware.elf'
+        self.popen_args = {"shell": True}
 
 
 @dataclass(eq=False)
@@ -1010,7 +1009,7 @@ class RunTests(RunOnTestbox):
             "-q",
             f"{self.testbox.pi_user}@{self.testbox.pi_host}",
             "-t",
-            f"bash -lc \"cd ~/tf/esp32-firmware/software; ./test_runner/test_runner.py {tf} --host {self.testbox.esp_host} --brickd localhost --junit-xml\""
+            f"bash -lc \"cd ~/tf/esp32-firmware/software; ./test_runner/test_runner.py {tf} --host {self.testbox.esp_host} --brickd localhost --junit-xml --coredump-dir ~/coredumps --firmware-elf /tmp/firmware.elf\""
         ]
 
         self.on_done(lambda self, _: self._convert_to_html())
@@ -1601,6 +1600,9 @@ def build_pipeline(m: 'Main', env_pattern_globs: tuple[str] = ('*',), force_buil
 
         return next(f for f in artifacts if str(f).endswith("_merged.bin"))
 
+    def artifacts_to_elf(artifacts: list[Path]):
+        return next(f for f in artifacts if f.name == "firmware.elf")
+
     def env_pipeline(e: Environment, build_number: int):
         tb_type = env_to_testbox_type(e, m.config)
 
@@ -1617,7 +1619,8 @@ def build_pipeline(m: 'Main', env_pattern_globs: tuple[str] = ('*',), force_buil
             PrepareRPI(m, build_number=build_number, group_name=e.name, testbox=at.testbox,
                 esp32_master_repo=e.working_dir).then(lambda _:
             UploadFirmware(m, build_number=build_number, group_name=e.name, testbox=at.testbox,
-                file=artifacts_to_firmware(compile_firmware.artifacts)).then(lambda _:
+                file=artifacts_to_firmware(compile_firmware.artifacts),
+                elf=artifacts_to_elf(compile_firmware.artifacts)).then(lambda _:
             FlashFirmware(m, build_number=build_number, group_name=e.name, testbox=at.testbox).then(lambda _:
             RunTests(m, build_number=build_number, group_name=e.name, testbox=at.testbox)
             )))))
