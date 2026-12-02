@@ -545,6 +545,12 @@ class Task:
 
         return 'Build #?'
 
+    def _build_number_str(self):
+        if self.build_number == None:
+            return '?'
+
+        return str(self.build_number)
+
     def _mail_body_html_summary_title(self):
         return dedent(f"""\
             <span class="task-title">
@@ -614,7 +620,7 @@ class Task:
 
     # Return plain text and HTML version
     def _mail_body(self, mode: str) -> (str, (str, str), str):
-        plain = f"{self.name + ((" for " + self.group_name) if len(self.group_name) > 0 else "")} {self.state} {self.took()} Task #{self.task_number} Build #{self.build_number}"
+        plain = f"{self.name + ((" for " + self.group_name) if len(self.group_name) > 0 else "")} {self.state} {self.took()} Task #{self.task_number} Build #{self._build_number_str()}"
 
         if self._log.tell() == 0 or (mode in ['mail', 'summary'] and self.state in ['enqueued', 'running', 'finished']):
             content = ''
@@ -1452,7 +1458,12 @@ def format_html(tasks: list[Task], mode: str, separate_builds: bool = False) -> 
         plain += "\n" + p
 
         if separate_builds and t.build_number != last_build:
-            html += f'<hr class="build-separator" data-build-number="{t.build_number}" id="build-{t.build_number}">'
+            if t.build_number == None:
+                id_attr = ''
+            else:
+                id_attr = f' id="build-{t.build_number}"'
+
+            html += f'<hr class="build-separator" data-build-number="{t._build_number_str()}"{id_attr}>'
             last_build = t.build_number
 
         html += "\n" + h
