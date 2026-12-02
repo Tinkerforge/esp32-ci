@@ -1142,6 +1142,9 @@ class PullRepos(Task):
             os._exit(os.EX_OK)
             return 'skipped'
 
+        if result != 'skipped':
+            self.assign_build_number()
+
         return result
 
     def _update_repos_post_build(self):
