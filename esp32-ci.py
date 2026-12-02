@@ -1303,18 +1303,15 @@ class PullRepos(Task):
         return result
 
     def format_commits(self, commits: dict[str, list[git.Commit]], details_open: bool):
-        def actor_to_str(actor: git.Actor):
-            return f"{c.author.email:>24}"
-
         changes_plain = []
         changes_html = []
 
         for repo, commit_list in commits.items():
             for c in commit_list:
-                actors = [actor_to_str(a) for a in [c.author, *c.co_authors]]
+                actors = [c.author.email] + [a.email for a in c.co_authors]
 
-                if c.author != c.committer:
-                    actors.append("Committer: " + actor_to_str(c.committer))
+                if c.author.email != c.committer.email:
+                    actors.append("Committer: " + c.committer.email)
 
                 summary = c.summary.strip()
                 message = c.message.strip()
@@ -1328,7 +1325,7 @@ class PullRepos(Task):
                     message = summary[72:] + '\n' + message
                     summary = summary[:72] + '…'
 
-                actors = " ".join([actor_to_str(a) for a in actors])
+                actors = ", ".join(actors)
 
                 plain = f'{summary:<73} {actors} {c.hexsha[:8]} +{c.stats.total['insertions']} -{c.stats.total['deletions']}'
                 url = c.repo.remotes[0].url
@@ -1339,7 +1336,7 @@ class PullRepos(Task):
                 else:
                     link = f'{c.hexsha[:8]}'
 
-                html_summary = f'<code style="height: 1.2rem; display: inline-block; align-content: center;">{summary}{"&nbsp;" * (73 - len(summary))} {actors.replace(" ", "&nbsp;")} {link}&nbsp;</code>'
+                html_summary = f'<code style="height: 1.2rem; display: inline-block; align-content: center;">{summary}{"&nbsp;" * (73 - len(summary))} {actors.rjust(24).replace(" ", "&nbsp;")} {link}&nbsp;</code>'
 
                 if len(message) > 0:
                     html = dedent(f"""\
