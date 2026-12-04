@@ -221,6 +221,45 @@ def make_fs_safe(name):
     return ''.join([c if (c.lower() >= 'a' and c.lower() <= 'z') or (c >= '0' and c <= '9') else '-' for c in name])
 
 
+TaskState = typing.Literal[
+    'enqueued',  # default state before task.start() was called
+    'running',   # set when task.start() is called
+    'finished', 'skipped',  # both count as success
+    'timed_out', 'failed', 'aborted'  # all count als failure
+]
+
+
+@dataclass(eq=False)
+class SerializedTask:
+    _: KW_ONLY
+
+    serialized_type: str
+    task_type: str
+
+    task_number: int
+    build_number: int
+
+    end_timestamp_unix: float
+
+    state: TaskState
+
+    mail_recipients: list[str]
+    mail_subject: str
+    mail_body_mail: str
+    mail_body_summary: str
+    mail_body_details: str
+    mail_attachments: dict[str, str]
+
+    def __eq__(self, other):
+        return isinstance(other, SerializedTask) and self.task_number == other.task_number
+
+    def __hash__(self):
+        return self.task_number
+
+    def mail_body(self, mode: str) -> (str, (str, str), str):
+        return getattr(self, 'mail_body_' + mode)
+
+
 @dataclass(eq=False)
 class Task:
     # Back-reference to Main, use to get workspace, task_queue, etc
@@ -251,24 +290,19 @@ class Task:
     # Initialized in __post_init__. TODO: can we call get_repo_heads as the default factory?
     repo_heads: dict = field(default_factory=dict, init=False)
 
-    State = typing.Literal[
-        'enqueued',  # default state before task.start() was called
-        'running',   # set when task.start() is called
-        'finished', 'skipped',  # both count as success
-        'timed_out', 'failed', 'aborted'  # all count als failure
-    ]
-
     __on_started_fns: list[typing.Callable[[typing.Self], None]] = field(default_factory=list)
-    __on_done_fns: list[typing.Callable[[typing.Self], State | None]] = field(default_factory=list)
+    __on_done_fns: list[typing.Callable[[typing.Self], TaskState | None]] = field(default_factory=list)
 
     # Set when start is called
     start_timestamp: float = None
     start_datetime: datetime = None
+
     # Set when tick returns != 'running' or when aborted
     end_timestamp: float = None
+    end_timestamp_unix: float = None  # Used for ordering serialized task on load
     end_datetime: datetime = None
 
-    state: State = 'enqueued'
+    state: TaskState = 'enqueued'
     _log: io.StringIO = field(default_factory=io.StringIO)
 
     __post_init_called: bool = False
@@ -306,7 +340,7 @@ class Task:
 
     @staticmethod
     def __verify_state(x):
-        if x not in typing.get_args(Task.State):
+        if x not in typing.get_args(TaskState):
             raise Exception(f"Unknown state {repr(x)}")
         return x
 
@@ -335,7 +369,7 @@ class Task:
 
         return f'{self.start_datestr()} {self.duration()}'
 
-    def __set_state(self, new_state: State):
+    def __set_state(self, new_state: TaskState):
         if new_state == self.state:
             return
 
@@ -351,6 +385,7 @@ class Task:
             return
 
         self.end_timestamp = time.monotonic()
+        self.end_timestamp_unix = time.time()
         self.end_datetime = datetime.now().replace(microsecond=0)
 
         for fn in self.__on_done_fns:
@@ -461,7 +496,7 @@ class Task:
 
     def get_repo_heads(self):
         result = {}
-        for d in self.m.workspace.iterdir():
+        for d in self.m.workspace_dir.iterdir():
             if not d.is_dir():
                 continue
 
@@ -476,13 +511,13 @@ class Task:
     # Will only be called when state is 'enqueued' and self._can_start() returned True.
     # Return 'running' when start succeeded.
     # Return something else when not.
-    def _start(self) -> State:
+    def _start(self) -> TaskState:
         return 'running'
 
     # Will only be called when state is 'running'.
     # Return 'aborted' when abort succedded.
     # Return something else when not.
-    def _abort(self) -> State:
+    def _abort(self) -> TaskState:
         return 'aborted'
 
     # Will only be called when state is 'running'.
@@ -501,7 +536,7 @@ class Task:
     # Release resources here.
     # This is not called if _start returned something else than 'running', i.e. when the start failed.
     # Return new state for example if post-processing fails. Return None (= omit return) to leave state as-is.
-    def on_done(self, fn: typing.Callable[[typing.Self, Resources], State | None]):
+    def on_done(self, fn: typing.Callable[[typing.Self, Resources], TaskState | None]):
         self.__on_done_fns.append(fn)
 
     # BEGIN RESOURCE MANAGEMENT
@@ -513,43 +548,17 @@ class Task:
 
     # END RESOURCE MANAGEMENT
 
-    _mail_cache: dict[str, typing.Any] = field(default_factory=dict)
-
-    def __cached(self, key, val_fn, fill_cache):
-        if fill_cache:
-            return self._mail_cache.setdefault(key, val_fn())
-        else:
-            return self._mail_cache.get(key, val_fn())
-
-    def fill_cache(self):
-        self.mail_subject(fill_cache=True)
-        self.mail_body('mail', fill_cache=True)
-        self.mail_body('summary', fill_cache=True)
-        self.mail_body('details', fill_cache=True)
-
-    def mail_subject(self, fill_cache=False):
-        return self.__cached('subject', self._mail_subject, fill_cache)
-
-    def _mail_subject(self):
+    def mail_subject(self):
         if len(self.group_name) > 0:
             return f'{self.name} for {self.group_name}'
 
         return self.name
-
-    def mail_body(self, mode: str, fill_cache=False) -> (str, (str, str), str):
-        return self.__cached('body_' + mode, lambda: self._mail_body(mode), fill_cache)
 
     def _build_number_html(self):
         if self.build_number != None:
             return f'Build <a href="http://{self.m.get_fqdn()}/#build-{self.build_number}">#{self.build_number}</a>'
 
         return 'Build #?'
-
-    def _build_number_str(self):
-        if self.build_number == None:
-            return '?'
-
-        return str(self.build_number)
 
     def _mail_body_html_summary_title(self):
         return dedent(f"""\
@@ -619,8 +628,8 @@ class Task:
         return html
 
     # Return plain text and HTML version
-    def _mail_body(self, mode: str) -> (str, (str, str), str):
-        plain = f"{self.name + ((" for " + self.group_name) if len(self.group_name) > 0 else "")} {self.state} {self.took()} Task #{self.task_number} Build #{self._build_number_str()}"
+    def mail_body(self, mode: str) -> (str, (str, str), str):
+        plain = f"{self.name + ((" for " + self.group_name) if len(self.group_name) > 0 else "")} {self.state} {self.took()} Task #{self.task_number} Build #{self.build_number if self.build_number != None else "?"}"
 
         if self._log.tell() == 0 or (mode in ['mail', 'summary'] and self.state in ['enqueued', 'running', 'finished']):
             content = ''
@@ -631,9 +640,10 @@ class Task:
 
         return plain, ('', ''), html
 
-    def mail_add_attachments(self, d: Path):
+    def mail_attachments(self) -> dict[str, str]:
         full_name = self.name + ((" for " + self.group_name) if len(self.group_name) > 0 else "")
-        (d / f"{self.task_number}-{make_fs_safe(full_name)}-log.txt").write_bytes(self._log.getvalue().encode('utf-8'))
+
+        return {f"{self.task_number}-{make_fs_safe(full_name)}-log.txt": self._log.getvalue()}
 
     def mail_recipients(self) -> list[str]:
         if self.state in ['timed_out', 'failed']:
@@ -642,7 +652,7 @@ class Task:
         return []
 
     def __str__(self):
-        align = max(len(x) for x in typing.get_args(self.State))
+        align = max(len(x) for x in typing.get_args(TaskState))
         return f"{self.state:>{align}} {self.task_number} {type(self).__name__}"
 
     def _state_html(self, style: str):
@@ -655,6 +665,24 @@ class Task:
                 return f'<span style="{style}color:red">{self.state.replace("_", " ")}</span>'
             case 'aborted':
                 return f'<span style="{style}color:darkorange">{self.state}</span>'
+
+    def serialize(self, serialized_type=SerializedTask, **kwargs):
+        if self.state in ['enqueued', 'running']:
+            raise Exception(f'Cannot serialize task in incomplete state: {self.state}')
+
+        return serialized_type(serialized_type=serialized_type.__name__,
+                               task_type=self.__class__.__name__,
+                               task_number=self.task_number,
+                               build_number=self.build_number,
+                               end_timestamp_unix=self.end_timestamp_unix,
+                               state=self.state,
+                               mail_recipients=self.mail_recipients(),
+                               mail_subject=self.mail_subject(),
+                               mail_body_mail=self.mail_body('mail'),
+                               mail_body_summary=self.mail_body('summary'),
+                               mail_body_details=self.mail_body('details'),
+                               mail_attachments=self.mail_attachments(),
+                               **kwargs)
 
 
 @dataclass(eq=False)
@@ -761,11 +789,11 @@ class RunProcess(Task):
             if output is not None:
                 self.stderr += output
 
-    def _mail_body(self, mode: str):
+    def mail_body(self, mode: str):
         if mode in ['mail', 'summary'] and self.state in ['enqueued', 'running', 'finished']:
-            return super()._mail_body(mode)
+            return super().mail_body(mode)
 
-        plain = super()._mail_body(mode)[0]
+        plain = super().mail_body(mode)[0]
 
         if self.state == 'enqueued':
             content = f'Will run command: {self.cmd if isinstance(self.cmd, str) else ' '.join(self.cmd)}'
@@ -817,7 +845,7 @@ class CompileFirmware(RunProcess):
 
         self.env_vars = os.environ | {
             "PLATFORMIO_WORKSPACE_DIR": f".pio{self.env.name}",
-            "PLATFORMIO_CORE_DIR": str(self.m.workspace / ".platformio"),
+            "PLATFORMIO_CORE_DIR": str(self.m.workspace_dir / ".platformio"),
             "PLATFORMIO_FORCE_ANSI": "true",
             "PLATFORMIO_DISABLE_PROGRESSBAR": "true"
         }
@@ -1039,12 +1067,12 @@ class RunTests(RunOnTestbox):
         if plain_matrix.result_stats.get(CaseResult.FAILED, 0) != 0:
             return 'failed'
 
-    def _mail_body(self, mode: bool):
+    def mail_body(self, mode: str):
         tests_executed = self.state == 'finished' or self.state == 'failed' and self.html_details is not None
         tests_failed = self.state == 'failed' and self.html_details is not None
 
         if mode == 'mail' or (mode == 'summary' and not tests_failed) or not tests_executed:
-            return super()._mail_body(mode)
+            return super().mail_body(mode)
 
         style_start = self.html_summary.index('<style type="text/css">')
         style_end = self.html_summary.index('</style>') + len('</style>')
@@ -1087,17 +1115,20 @@ class RunTests(RunOnTestbox):
         content = f'<div class="junit">{table}{details}</div>'
         content = re.sub(r'(href=")([^"]*)(")', lambda match: f"{match.group(1)}http://{self.m.get_fqdn()}/task-{self.task_number}#{"".join(match.group(2).rsplit('#')[-1])}{match.group(3)}", content)
 
-        plain, _, _ = super()._mail_body(mode)
+        plain, _, _ = super().mail_body(mode)
         plain += "\n" + indent(self.plain_summary, "    ")
 
         html = self._mail_body_html(mode, content)
 
         return plain, ('run_tests', style), html
 
-    def mail_add_attachments(self, d: Path):
-        super().mail_add_attachments(d)
+    def mail_attachments(self) -> dict[str, str]:
+        attachments = super().mail_attachments()
         full_name = self.name + (" for " + self.group_name) if len(self.group_name) > 0 else ""
-        (d / f"{self.task_number}-{make_fs_safe(full_name)}-junit.xml").write_bytes(self.stdout[self.stdout.find(b'<?xml version="1.0" ?>'):])
+
+        attachments[f"{self.task_number}-{make_fs_safe(full_name)}-junit.xml"] = self.stdout[self.stdout.find(b'<?xml version="1.0" ?>'):].decode('utf-8')
+
+        return attachments
 
 
 @dataclass(eq=False)
@@ -1124,7 +1155,7 @@ class PullRepos(Task):
         self.log(f"{datetime.now().isoformat()} Starting to pull repos")
         self._q = Queue()
         self._stop_event = threading.Event()
-        self.thread = threading.Thread(target=self._pull_repos, args=(self.m.workspace,))
+        self.thread = threading.Thread(target=self._pull_repos, args=(self.m.workspace_dir,))
         self.thread.start()
         return 'running'
 
@@ -1195,11 +1226,11 @@ class PullRepos(Task):
 
         return 'something'
 
-    def _pull_repos(self, workspace):
+    def _pull_repos(self, workspace_dir):
         found_commits = False
 
         try:
-            match self._pull_repo(workspace / REPO_NAME):
+            match self._pull_repo(workspace_dir / REPO_NAME):
                 case 'error':
                     return
                 case 'nothing':
@@ -1208,8 +1239,8 @@ class PullRepos(Task):
                     self._q.put('restart')
                     return
 
-            for d in workspace.iterdir():
-                if d == workspace / REPO_NAME:
+            for d in workspace_dir.iterdir():
+                if d == workspace_dir / REPO_NAME:
                     continue
 
                 match self._pull_repo(d):
@@ -1229,7 +1260,7 @@ class PullRepos(Task):
     def read_ci_config(self):
         envs = []
 
-        for d in sorted(self.m.workspace.iterdir()):
+        for d in sorted(self.m.workspace_dir.iterdir()):
             if not d.is_dir():
                 continue
 
@@ -1247,19 +1278,19 @@ class PullRepos(Task):
 
             new_envs = [Environment(name=k, **(defaults | v)) for k, v in cfg["environments"].items()]
             for n in new_envs:
-                n.working_dir = self.m.workspace / d / n.working_dir
+                n.working_dir = self.m.workspace_dir / d / n.working_dir
 
             envs += new_envs
 
         return envs
 
-    def _mail_body(self, mode: str):
+    def mail_body(self, mode: str):
         if mode == 'mail' or self.state != 'finished':
-            return super()._mail_body(mode)
+            return super().mail_body(mode)
 
         commits_plain, commits_html = self.format_commits(self.get_commits(), details_open=mode == 'details')
 
-        plain = super()._mail_body(mode)[0]
+        plain = super().mail_body(mode)[0]
         plain += f"\n{indent(commits_plain, "    ")}"
 
         html = self._mail_body_html(mode, f'<div class="commits">{commits_html}</div>', details_open=True)
@@ -1283,7 +1314,7 @@ class PullRepos(Task):
     def get_commits(self):
         result = {}
 
-        for d in self.m.workspace.iterdir():
+        for d in self.m.workspace_dir.iterdir():
             if not d.is_dir():
                 continue
 
@@ -1361,7 +1392,7 @@ class PullRepos(Task):
         return self.build_number
 
 
-def format_html(tasks: list[Task], mode: str, separate_builds: bool = False) -> (str, str, str):
+def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: bool = False) -> (str, str, str):
     styles = {
         "base": dedent("""\
             <style>
@@ -1458,16 +1489,25 @@ def format_html(tasks: list[Task], mode: str, separate_builds: bool = False) -> 
 
         if separate_builds and t.build_number != last_build:
             if t.build_number == None:
+                build_number_str = '?'
                 id_attr = ''
             else:
                 id_attr = f' id="build-{t.build_number}"'
+                build_number_str = str(t.build_number)
 
-            html += f'<hr class="build-separator" data-build-number="{t._build_number_str()}"{id_attr}>'
+            html += f'<hr class="build-separator" data-build-number="{build_number_str}"{id_attr}>'
             last_build = t.build_number
 
         html += "\n" + h
 
     return plain, styles, html
+
+
+@dataclass(eq=False)
+class SerializedSendEmail(SerializedTask):
+    _: KW_ONLY
+
+    sent_ci_fixed: bool
 
 
 @dataclass(eq=False)
@@ -1484,7 +1524,7 @@ class SendEmail(Task):
     def _tick(self):
         last_fixed_sent = -1
         for i, task in enumerate(self.m.completed_tasks):
-            if isinstance(task, SendEmail) and (task.state == 'skipped' or (task.state == 'finished' and task.sent_ci_fixed)):
+            if task.task_type == 'SendEmail' and (task.state == 'skipped' or (task.state == 'finished' and task.sent_ci_fixed)):
                 last_fixed_sent = i
 
         self.log(f"{last_fixed_sent=}")
@@ -1496,7 +1536,7 @@ class SendEmail(Task):
 
         self.log(f"{last_sent=}")
 
-        def task_succeeded(t: Task):
+        def task_succeeded(t: SerializedTask):
             # TODO: is 'aborted' a failure or a success?
             return t.state in ('finished', 'aborted', 'skipped')
 
@@ -1542,7 +1582,7 @@ class SendEmail(Task):
 
         msg['From'] = self.m.config.smtp_user
 
-        recipients = [x for x in set(flatten(t.mail_recipients() for t in tasks)) if x.split('@')[1] in self.m.config.mail_domain_allowlist]
+        recipients = [x for x in set(flatten(t.mail_recipients for t in tasks)) if x.split('@')[1] in self.m.config.mail_domain_allowlist]
         if self.m.config.smtp_debug or len(recipients) == 0:
             msg['To'] = [self.m.config.maintainer_mail]
         else:
@@ -1551,7 +1591,7 @@ class SendEmail(Task):
         if self.sent_ci_fixed:
             msg['Subject'] = f"ESP32 CI {'(restarted) ' if last_sent == -1 else ''}fixed!"
         else:
-            msg['Subject'] = f"ESP32 CI {'(restarted) ' if last_sent == -1 else ''}broken! [{", ".join(sorted(set(x.mail_subject() for x in tasks if not task_succeeded(x))))}]"
+            msg['Subject'] = f"ESP32 CI {'(restarted) ' if last_sent == -1 else ''}broken! [{", ".join(sorted(set(x.mail_subject for x in tasks if not task_succeeded(x))))}]"
 
         with TemporaryDirectory() as d:
             dst_dir = Path(d) / "logs"
@@ -1560,7 +1600,9 @@ class SendEmail(Task):
             dst = Path(d) / "logs.7z"
 
             for t in tasks:
-                t.mail_add_attachments(dst_dir)
+                for n, d in t.mail_attachments.items():
+                    (dst_dir / n).write_bytes(d.encode('utf-8'))
+
             proc = subprocess.run(["7z", "a", "-t7z", "-mx9", str(dst), str(dst_dir / "*")], check=True, capture_output=True, text=True)
             self.log(proc.stdout)
             self.log(proc.stderr)
@@ -1575,6 +1617,9 @@ class SendEmail(Task):
                 smtp.send_message(msg)
 
         return 'finished'
+
+    def serialize(self):
+        return super().serialize(serialized_type=SerializedSendEmail, sent_ci_fixed=self.sent_ci_fixed)
 
 
 def build_pipeline(m: 'Main', env_pattern_globs: tuple[str] = ('*',), force_build=False):
@@ -1642,12 +1687,15 @@ def build_pipeline(m: 'Main', env_pattern_globs: tuple[str] = ('*',), force_buil
 
 
 class Main:
-    def __init__(self, q: Queue, workspace: Path, listen_port: int, force_build: bool = False):
-        self.workspace = workspace.resolve(strict=True)
+    def __init__(self, q: Queue, workspace_dir: Path, listen_port: int, force_build: bool = False):
+        self.workspace_dir = workspace_dir.resolve(strict=True)
+        self.completed_tasks_dir = self.workspace_dir / 'completed_tasks'
         self.listen_port = listen_port
         self.force_build = force_build
 
-        self.config = Config.read(self.workspace)
+        self.completed_tasks_dir.mkdir(exist_ok=True)
+
+        self.config = Config.read(self.workspace_dir)
         self.resources = Resources([
             Testbox(esp_host) for esp_host in self.config.testboxes
         ])
@@ -1665,29 +1713,62 @@ class Main:
         return fqdn
 
     def next_task_number(self):
-        ci_state = CIState.read(self.workspace)
+        ci_state = CIState.read(self.workspace_dir)
         result = ci_state.next_task_number
         ci_state.next_task_number += 1
-        ci_state.write(self.workspace)
+        ci_state.write(self.workspace_dir)
         return result
 
     def next_build_number(self):
-        ci_state = CIState.read(self.workspace)
+        ci_state = CIState.read(self.workspace_dir)
         result = ci_state.next_build_number
         ci_state.next_build_number += 1
-        ci_state.write(self.workspace)
+        ci_state.write(self.workspace_dir)
         return result
 
     def enqueue(self, task):
         print(datetime.now().isoformat(sep=' '), task)
         self._task_queue.append(task)
 
+    def complete_task(self, task):
+        if len(self.completed_tasks) >= self.completed_tasks.maxlen:
+            t = self.completed_tasks.popleft()
+            f = self.completed_tasks_dir / f'task-{t.task_number}.json'
+            f.unlink()
+
+        st = task.serialize()
+        f = self.completed_tasks_dir / f'task-{st.task_number}.json'
+        f.write_text(json.dumps(asdict(st)))
+
+        self.completed_tasks.append(st)
+
     def main(self):
         last_pull = 0
 
         self._task_queue: deque[Task] = deque()
         self.running_tasks: list[Task] = []
-        self.completed_tasks: deque[Task] = deque(maxlen=1000)
+        self.completed_tasks: deque[SerializedTask] = deque(maxlen=1000)
+
+        serialized_tasks: list[SerializedTask] = []
+
+        for n in self.completed_tasks_dir.glob('task-*.json'):
+            d = json.loads(n.read_bytes().decode('utf-8'))
+            st = globals()[d['serialized_type']](**d)
+            serialized_tasks.append(st)
+
+        serialized_tasks = list(sorted(serialized_tasks, key=lambda x: x.end_timestamp_unix))
+        serialized_tasks_to_keep = serialized_tasks[-self.completed_tasks.maxlen:]
+        serialized_tasks_to_remove = serialized_tasks[:-self.completed_tasks.maxlen]
+
+        self.completed_tasks.extend(serialized_tasks_to_keep)
+
+        for serialized_task_to_remove in serialized_tasks_to_remove:
+            f = self.completed_tasks_dir / f'task-{serialized_task_to_remove.task_number}.json'
+            f.unlink()
+
+        del serialized_tasks
+        del serialized_tasks_to_keep
+        del serialized_tasks_to_remove
 
         while True:
             try:
@@ -1709,7 +1790,7 @@ class Main:
 
                         done = [t for t in self._task_queue if t.state != 'enqueued']
                         for t in done:
-                            self.completed_tasks.append(t)
+                            self.complete_task(t)
                             self._task_queue.remove(t)
 
                         for t in self.running_tasks:
@@ -1830,8 +1911,7 @@ class Main:
                 if t.remove_when_skipped and t.state == 'skipped':
                     continue
 
-                t.fill_cache()
-                self.completed_tasks.append(t)
+                self.complete_task(t)
 
             # Task done? Start next task
             if len(self.running_tasks) < self.config.task_processors and len(self._task_queue) > 0:
@@ -1849,15 +1929,15 @@ class Main:
                 # Send email if nothing else to-do and not already done.
                 if len(self.completed_tasks) > 0:
                     last_task = self.completed_tasks[-1]
-                    if not isinstance(last_task, SendEmail) and not (isinstance(last_task, PullRepos) and last_task.state == 'skipped'):
+                    if last_task.task_type != 'SendEmail' and not (last_task.task_type == 'PullRepos' and last_task.state == 'skipped'):
                         self.enqueue(SendEmail(self, build_number=last_task.build_number))
 
             # Pull every 10 minutes if nothing else to do
             if len(self.running_tasks) == 0 and len(self._task_queue) == 0 and time.monotonic() - last_pull > 10 * 60:
                 print("Cleaning up build directories")
-                for p in self.workspace.glob('esp32-firmware*/software/build/*.bin'):
+                for p in self.workspace_dir.glob('esp32-firmware*/software/build/*.bin'):
                     p.unlink()
-                for p in self.workspace.glob('esp32-firmware*/software/build/*.elf'):
+                for p in self.workspace_dir.glob('esp32-firmware*/software/build/*.elf'):
                     p.unlink()
 
                 print("10 minutes elapsed, fetching repos")
@@ -1905,13 +1985,13 @@ if __name__ == '__main__':
     parser.add_argument('-l', '--listen-port', default=5000)
     parser.add_argument('-f', '--force-build', action='store_true', help="Force running the build pipeline once after starting up.")
     args = parser.parse_args()
-    ws = Path(args.workspace)
+    workspace_dir = Path(args.workspace)
 
-    if not ws.exists() or not ws.is_dir():
-        print(f"Workspace {ws} does not exist or is not a directory")
+    if not workspace_dir.exists() or not workspace_dir.is_dir():
+        print(f"Workspace {workspace_dir} does not exist or is not a directory")
         sys.exit(1)
 
     to_main = Queue()
-    main = Main(to_main, ws, args.listen_port, args.force_build)
+    main = Main(to_main, workspace_dir, args.listen_port, args.force_build)
 
     app.run(host='::', port=args.listen_port)
