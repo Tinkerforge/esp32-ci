@@ -1404,6 +1404,7 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                 }
                 pre.task-log {
                     margin: 0;
+                    overflow-x: auto;
                 }
                 .task-summary .task-title > b {
                     display: inline-block;
@@ -1419,7 +1420,6 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                     margin-bottom: 0;
                 }
                 .task-details-content {
-                    width: fit-content;
                     margin: 0.5em 0 0 0;
                 }
                 .junit .mx-table {
@@ -1434,6 +1434,9 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                 .junit .testsuite {
                     padding-bottom: 0 !important;
                     margin-left: 0 !important;
+                }
+                .junit .testsuite pre {
+                    overflow-x: auto;
                 }
                 .commits {
                     width: fit-content;
