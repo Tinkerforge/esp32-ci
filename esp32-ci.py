@@ -239,7 +239,7 @@ class SerializedTask:
     task_number: int
     build_number: int
 
-    end_timestamp_unix: float
+    completed_timestamp: float
 
     state: TaskState
 
@@ -299,7 +299,6 @@ class Task:
 
     # Set when tick returns != 'running' or when aborted
     end_timestamp: float = None
-    end_timestamp_unix: float = None  # Used for ordering serialized task on load
     end_datetime: datetime = None
 
     state: TaskState = 'enqueued'
@@ -385,7 +384,6 @@ class Task:
             return
 
         self.end_timestamp = time.monotonic()
-        self.end_timestamp_unix = time.time()
         self.end_datetime = datetime.now().replace(microsecond=0)
 
         for fn in self.__on_done_fns:
@@ -666,7 +664,7 @@ class Task:
             case 'aborted':
                 return f'<span style="{style}color:darkorange">{self.state}</span>'
 
-    def serialize(self, serialized_type=SerializedTask, **kwargs):
+    def serialize(self, completed_timestamp, serialized_type=SerializedTask, **kwargs):
         if self.state in ['enqueued', 'running']:
             raise Exception(f'Cannot serialize task in incomplete state: {self.state}')
 
@@ -674,7 +672,7 @@ class Task:
                                task_type=self.__class__.__name__,
                                task_number=self.task_number,
                                build_number=self.build_number,
-                               end_timestamp_unix=self.end_timestamp_unix,
+                               completed_timestamp=completed_timestamp,
                                state=self.state,
                                mail_recipients=self.mail_recipients(),
                                mail_subject=self.mail_subject(),
@@ -1621,8 +1619,8 @@ class SendEmail(Task):
 
         return 'finished'
 
-    def serialize(self):
-        return super().serialize(serialized_type=SerializedSendEmail, sent_ci_fixed=self.sent_ci_fixed)
+    def serialize(self, completed_tiemstamp):
+        return super().serialize(completed_tiemstamp, serialized_type=SerializedSendEmail, sent_ci_fixed=self.sent_ci_fixed)
 
 
 def build_pipeline(m: 'Main', env_pattern_globs: tuple[str] = ('*',), force_build=False):
@@ -1739,7 +1737,7 @@ class Main:
             f = self.completed_tasks_dir / f'task-{t.task_number}.json'
             f.unlink()
 
-        st = task.serialize()
+        st = task.serialize(time.time())
         f = self.completed_tasks_dir / f'task-{st.task_number}.json'
         f.write_text(json.dumps(asdict(st)))
 
@@ -1756,10 +1754,15 @@ class Main:
 
         for n in self.completed_tasks_dir.glob('task-*.json'):
             d = json.loads(n.read_bytes().decode('utf-8'))
+
+            if 'end_timestamp_unix' in d:
+                d['completed_timestamp'] = d['end_timestamp_unix']
+                del d['end_timestamp_unix']
+
             st = globals()[d['serialized_type']](**d)
             serialized_tasks.append(st)
 
-        serialized_tasks = list(sorted(serialized_tasks, key=lambda x: x.end_timestamp_unix))
+        serialized_tasks = list(sorted(serialized_tasks, key=lambda x: x.completed_timestamp))
         serialized_tasks_to_keep = serialized_tasks[-self.completed_tasks.maxlen:]
         serialized_tasks_to_remove = serialized_tasks[:-self.completed_tasks.maxlen]
 
