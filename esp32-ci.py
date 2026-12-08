@@ -1534,7 +1534,7 @@ class SendEmail(Task):
 
         last_sent = -1
         for i, task in enumerate(self.m.completed_tasks):
-            if isinstance(task, SendEmail) and task.state in ('skipped', 'finished'):
+            if task.task_type == 'SendEmail' and task.state in ('skipped', 'finished'):
                 last_sent = i
 
         self.log(f"{last_sent=}")
