@@ -1368,15 +1368,15 @@ class PullRepos(Task):
 
                 if len(message) > 0:
                     html = dedent(f"""\
-                        <div><details{" open" if details_open else ""}>
+                        <div><details class="commit"{" open" if details_open else ""}>
                             <summary>
                                 {html_summary}
                             </summary>
-                            <pre style="padding: 0.5em 0 0.5em 17.5px; margin: 0;">{message.rstrip()}</pre>
+                            <pre>{message.rstrip()}</pre>
                         </details></div>
                     """)
                 else:
-                    html = f'<div style="padding-left: 17.5px;">{html_summary}</div>'
+                    html = f'<div><div class="commit">{html_summary}</div></div>'
 
                 changes_plain.append(plain)
                 changes_html.append(html)
@@ -1394,6 +1394,9 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
     styles = {
         "base": dedent("""\
             <style>
+                :root {
+                    --marker-width: 1.25em;
+                }
                 h3 {
                     margin: 1em 0 0.5em 0;
                 }
@@ -1410,9 +1413,12 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                 .task-summary .task-title > span {
                     display: inline-block;
                 }
+                .task-summary > summary {
+                    display: list-item;
+                    list-style-position: outside;
+                }
                 .task-summary-content {
-                    width: fit-content;
-                    margin: 0.5em 0 1em 17.5px;
+                    margin: 0.5em 0 1em 0;
                 }
                 .task:last-child .task-summary-content {
                     margin-bottom: 0;
@@ -1424,7 +1430,7 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                     margin-left: 0 !important;
                 }
                 .task-summary-content .junit {
-                    width: 1009.5px;
+                    width: 1000px;
                 }
                 .junit .stats-table td {
                     min-width: unset !important;
@@ -1439,8 +1445,19 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                 .commits {
                     width: fit-content;
                 }
-                .commits div:nth-child(odd) {
+                .commits > div:nth-child(odd) {
                     background: #eeeeee;
+                }
+                .commit {
+                    padding-left: var(--marker-width);
+                }
+                .commit summary {
+                    display: list-item;
+                    list-style-position: outside;
+                }
+                .commit pre {
+                    padding: 0.5em 0;
+                    margin: 0;
                 }
                 hr.build-separator {
                     border: none;
@@ -1449,7 +1466,7 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                     overflow: visible;
                     text-align: left;
                     height: 1px;
-                    padding: 0 13.5px;
+                    padding: 0 calc(var(--marker-width) - 4px);
                     margin: 1em 0 1em 0;
                     width: 1000px;
                 }
@@ -1469,8 +1486,8 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
     if mode != 'mail':
         styles['summary'] = dedent("""\
             <style>
-                div.task-summary {
-                    margin-left: 17.5px;
+                .task-summary {
+                    padding-left: var(--marker-width);
                 }
             </style>""")
 
