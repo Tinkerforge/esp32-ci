@@ -83,6 +83,7 @@ import signal
 from fnmatch import fnmatch
 import socket
 import random
+import shutil
 
 from flask import Flask, Response, redirect, request
 from flask_compress import Compress
@@ -880,6 +881,28 @@ class CompileFirmware(RunProcess):
         result = super()._communicate()
 
         if self.compilers_acquired > 0 and f"Linking .pio{self.env.name}/build/{self.env.name}/firmware.elf".encode('utf-8') in self.stdout:
+            # backup generated files before the next build process regenerates them in a potentially different way
+            generated_files_dir = (self.working_dir / f'generated_files_{self.env.name}')
+
+            try:
+                shutil.rmtree(str(generated_files_dir))
+            except FileNotFoundError:
+                pass
+
+            for line in (self.working_dir / 'generated_files').read_text().split('\n'):
+                line = line.strip()
+
+                if len(line) == 0:
+                    continue
+
+                name = line.split(' ', 1)[-1]
+
+                src_path = self.working_dir / name
+                dst_path = generated_files_dir / name
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+                shutil.copy(str(src_path), str(dst_path))
+
             self._release_compiler(self.m.resources)
 
         return result
@@ -955,7 +978,7 @@ class ReleaseTestbox(Task):
 class PrepareRPI(RunOnTestbox):
     _: KW_ONLY
 
-    esp32_master_repo: Path
+    env: Environment
     timeout: float = 10
     name: str = "Prepare Raspberry Pi"
     working_dir: Path = Path(".")
@@ -965,9 +988,9 @@ class PrepareRPI(RunOnTestbox):
         super().__post_init__()
         prefix = 'esp32-ci_' + hex(random.getrandbits(32))[2:]  # drop 0x
 
-        self.cmd = f'git archive --prefix={prefix}/ HEAD . | (cd /tmp/ && tar -xf -) && cut -d" " -f2- generated_files_v2 | rsync --files-from=- ./ /tmp/{prefix}/ && rsync --mkpath --inplace --recursive --delete --filter="-r .venv" /tmp/{prefix}/ {self.testbox.pi_user}@{self.testbox.pi_host}:~/tf/esp32-firmware/software; rm -r /tmp/{prefix}'
+        self.cmd = f'git archive --prefix={prefix}/ HEAD . | (cd /tmp/ && tar -xf -) && cp -r generated_files_{self.env.name}/* /tmp/{prefix}/ && rsync --mkpath --inplace --recursive --delete --filter="-r .venv" /tmp/{prefix}/ {self.testbox.pi_user}@{self.testbox.pi_host}:~/tf/esp32-firmware/software; rm -r /tmp/{prefix}'
 
-        self.working_dir = self.esp32_master_repo.resolve(strict=True)
+        self.working_dir = self.env.working_dir.resolve(strict=True)
         self.popen_args = {"shell": True}
 
 
@@ -1679,8 +1702,7 @@ def build_pipeline(m: 'Main', env_pattern_globs: tuple[str] = ('*',), force_buil
             AcquireTestbox(m, build_number=build_number, group_name=e.name, required_testbox_type=tb_type)
                 .finally_(lambda at: ReleaseTestbox(m, build_number=build_number, group_name=e.name, testbox=at.testbox))
                 .then(lambda at:
-            PrepareRPI(m, build_number=build_number, group_name=e.name, testbox=at.testbox,
-                esp32_master_repo=e.working_dir).then(lambda _:
+            PrepareRPI(m, build_number=build_number, group_name=e.name, testbox=at.testbox, env=e).then(lambda _:
             UploadFirmware(m, build_number=build_number, group_name=e.name, testbox=at.testbox,
                 file=artifacts_to_firmware(compile_firmware.artifacts),
                 elf=artifacts_to_elf(compile_firmware.artifacts)).then(lambda _:
