@@ -889,7 +889,7 @@ class CompileFirmware(RunProcess):
             except FileNotFoundError:
                 pass
 
-            for line in (self.working_dir / 'generated_files').read_text().split('\n'):
+            for line in (self.working_dir / 'generated_files_v2').read_text().split('\n'):
                 line = line.strip()
 
                 if len(line) == 0:
