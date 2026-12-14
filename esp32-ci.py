@@ -1632,8 +1632,6 @@ class SendEmail(Task):
             """)
 
         msg.set_content(plain)
-
-        Path("/tmp/foo.html").write_text(html)
         msg.add_alternative(html, subtype='html')
 
         msg['From'] = self.m.config.smtp_user
