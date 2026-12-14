@@ -1645,7 +1645,7 @@ class SendEmail(Task):
         if self.sent_ci_fixed:
             msg['Subject'] = f"ESP32 CI {'(restarted) ' if last_sent == -1 else ''}fixed!"
         else:
-            msg['Subject'] = f"ESP32 CI {'(restarted) ' if last_sent == -1 else ''}broken! [{", ".join(sorted(set(x.mail_subject for x in tasks if not task_succeeded(x))))}]"
+            msg['Subject'] = f"ESP32 CI {'(restarted) ' if last_sent == -1 else ''}broken! [{", ".join(sorted(set(x.mail_subject for x in tasks if not task_succeeded(x) and x.build_number == self.build_number)))}]"
 
         with TemporaryDirectory() as d:
             dst_dir = Path(d) / "logs"
