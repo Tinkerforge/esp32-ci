@@ -36,7 +36,7 @@ Install instructions (assuming Debian >= 13.6)
 - for each testbox
     - make sure this machine can ssh into the testbox (ssh-copy-id pi@testbox-host)
 - if testbox for environment with secure boot and flash encryption:
-    - add zzz_overrides in workspace, symlink into esp32-firmware/software
+    - add _ci.overrides.ini in workspace, symlink into esp32-firmware/software
     - add entry such as
         [env:warp4]
         board_build.partitions = default_16MB_encrypted.csv
