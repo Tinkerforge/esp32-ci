@@ -1515,9 +1515,6 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
                     position: relative;
                     top: -0.6em;
                 }
-                hr.build-separator:first-child {
-                    margin-top: 0.5em;
-                }
             </style>""")
     }
 
@@ -1526,6 +1523,9 @@ def format_html(tasks: list[Task | SerializedTask], mode: str, separate_builds: 
             <style>
                 .task-summary {
                     padding-left: var(--marker-width);
+                }
+                hr.build-separator:first-child {
+                    margin-top: 0.5em;
                 }
             </style>""")
 
@@ -1616,7 +1616,7 @@ class SendEmail(Task):
 
         msg = EmailMessage()
 
-        plain, styles, html = format_html(reversed(tasks), 'mail')
+        plain, styles, html = format_html(reversed(tasks), 'mail', separate_builds=True)
 
         html = dedent(f"""\
             <!DOCTYPE html>
