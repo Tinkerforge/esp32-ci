@@ -229,6 +229,8 @@ TaskState = typing.Literal[
     'timed_out', 'failed', 'aborted'  # all count als failure
 ]
 
+FINAL_TASK_STATES: list[TaskState] = ['finished', 'timed_out', 'failed', 'aborted', 'skipped']
+
 
 @dataclass(eq=False)
 class SerializedTask:
@@ -291,6 +293,7 @@ class Task:
     # Initialized in __post_init__. TODO: can we call get_repo_heads as the default factory?
     repo_heads: dict = field(default_factory=dict, init=False)
 
+    __on_state_changed_fns: list[typing.Callable[[typing.Self, TaskState, TaskState], None]] = field(default_factory=list)
     __on_started_fns: list[typing.Callable[[typing.Self], None]] = field(default_factory=list)
     __on_done_fns: list[typing.Callable[[typing.Self], TaskState | None]] = field(default_factory=list)
 
@@ -375,6 +378,9 @@ class Task:
 
         old_state = self.state
         self.state = new_state
+
+        for fn in self.__on_state_changed_fns:
+            fn(self, old_state, new_state)
 
         if old_state == 'enqueued' and new_state == 'running':
             for fn in self.__on_started_fns:
@@ -525,6 +531,10 @@ class Task:
     def _tick(self):
         return 'finished'
 
+    # Called after every self.state change
+    def on_state_changed(self, fn: typing.Callable[[typing.Self, TaskState, TaskState], None]):
+        self.__on_state_changed_fns.append(fn)
+
     # Called after self.state transitioned from 'enqueued' to 'running'.
     # Acquire resources here.
     # This is not called if _start returned something else than 'running', i.e. when the start failed.
@@ -652,7 +662,7 @@ class Task:
 
     def __str__(self):
         align = max(len(x) for x in typing.get_args(TaskState))
-        return f"{self.state:>{align}} {self.task_number} {type(self).__name__}"
+        return f"{self.state:>{align}} {self.task_number} {self.build_number} {type(self).__name__}"
 
     def _state_html(self, style: str):
         match self.state:
@@ -1170,6 +1180,7 @@ class PullRepos(Task):
 
     def __post_init__(self):
         super().__post_init__()
+        self.on_state_changed(lambda self, old_state, new_state: self._ensure_build_number(old_state, new_state))
         self.on_done(lambda self, _: self._update_repos_post_build())
 
     def _start(self):
@@ -1200,6 +1211,10 @@ class PullRepos(Task):
 
     def _update_repos_post_build(self):
         self.repo_heads_post = self.get_repo_heads()
+
+    def _ensure_build_number(self, old_state: TaskState, new_state: TaskState):
+        if new_state in FINAL_TASK_STATES and new_state != 'skipped':
+            self.assign_build_number()
 
     def _abort(self):
         self._stop_event.set()
@@ -1947,8 +1962,8 @@ class Main:
             for t in self.running_tasks:
                 t.tick()
 
-            done = [t for t in self.running_tasks if t.state in ['finished', 'timed_out', 'failed', 'aborted', 'skipped']]
-            self.running_tasks = [t for t in self.running_tasks if t.state not in ['finished', 'timed_out', 'failed', 'aborted', 'skipped']]
+            done = [t for t in self.running_tasks if t.state in FINAL_TASK_STATES]
+            self.running_tasks = [t for t in self.running_tasks if t.state not in FINAL_TASK_STATES]
 
             for t in done:
                 print(datetime.now().isoformat(sep=" "), t)
